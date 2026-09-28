@@ -10,7 +10,8 @@ export const meta = {
   ],
 }
 
-// args: { plan, runDir, worktreeRoot, orchPy, maxIterations?, waves?, alreadyMerged? }
+// args: { plan, runDir, worktreeRoot, orchPy, maxIterations?, waves?, alreadyMerged?, prepareSkipped? }
+// prepareSkipped: { F<n>: reason } from the caller's own prepare-wave run.
 // Caller runs `orch.py prepare-wave <runDir> <first wave>` before launch and
 // passes its `worktree_root`; the merger prepares each later wave once the
 // previous one is on QA.
@@ -65,7 +66,7 @@ const TESTS = {
     },
     test_files: STRINGS,
     test_command: { type: 'string' },
-    red: { type: 'boolean', description: 'true when the new tests fail for the right reason' },
+    red: { type: 'boolean', description: 'true when at least one new test fails because its behaviour is missing' },
     red_reason: { type: 'string' },
     already_satisfied: STRINGS,
     commit: { type: 'string' },
@@ -132,6 +133,10 @@ const featureBlock = f => JSON.stringify({
   owns: f.owns,
   touches_shared: f.touches_shared || [],
   test_command: f.test_command || plan.test_command,
+  mode: f.mode || 'implement',
+  // verify mode: where the requirement is (partly) implemented already.
+  evidence: f.evidence || [],
+  existing_branch: f.existing_branch || null,
   // Retry notes from the user; also what makes a resumed run re-execute this feature.
   notes: f.notes || '',
 }, null, 2)
@@ -169,7 +174,7 @@ ${featureBlock(f)}
 Acceptance tests (read-only), committed in ${tests.commit}:
 ${tests.test_files.join('\n')}
 Run them with: ${tests.test_command}
-${tests.notes ? `Test author's notes: ${tests.notes}\n` : ''}
+${tests.notes ? `Test author's notes: ${tests.notes}\n` : ''}${(tests.already_satisfied || []).length ? `Already satisfied by existing code (keep it working, do not rewrite it): ${tests.already_satisfied.join(', ')}\n` : ''}
 You may run the tests at most ${MAX_RUNS} times.
 
 Repository checks to run once the tests pass:
@@ -185,8 +190,8 @@ ${retry}`
 
 function reviewPrompt(f, rec) {
   const known = [
-    ...(rec.impl.test_disputes || []).map(d => `- test dispute: ${d.test}: ${d.reason}`),
-    ...(rec.impl.out_of_scope || []).map(o => `- out of scope: ${o.path}: ${o.reason}`),
+    ...((rec.impl && rec.impl.test_disputes) || []).map(d => `- test dispute: ${d.test}: ${d.reason}`),
+    ...((rec.impl && rec.impl.out_of_scope) || []).map(o => `- out of scope: ${o.path}: ${o.reason}`),
   ]
   return `Review feature ${f.id} of orchestrated run ${plan.run_id}.
 
@@ -239,7 +244,12 @@ async function writeTests(f) {
   const t = await agent(testPrompt(f), { agentType: 'orch-test-author', phase: 'Tests', label: `tests:${f.id}`, schema: TESTS })
   if (!t) return { feature: f.id, status: 'blocked', stage: 'tests', reason: 'test author did not return' }
   if (!t.red) {
-    return { feature: f.id, status: 'blocked', stage: 'tests', tests: t, reason: `acceptance tests pass before implementation: ${t.red_reason || 'no reason given'}` }
+    // verify mode expected this: the tests now document existing behaviour.
+    if (f.mode === 'verify') return { feature: f.id, status: 'satisfied', tests: t }
+    return {
+      feature: f.id, status: 'blocked', stage: 'tests', tests: t,
+      reason: `acceptance tests pass before implementation: ${t.red_reason || 'no reason given'}. If this already exists, re-plan it with mode "verify".`,
+    }
   }
   return { feature: f.id, status: 'tests', tests: t }
 }
@@ -268,7 +278,10 @@ async function implement(rec, f) {
 }
 
 async function review(rec, f) {
-  if (rec.status !== 'implemented') return rec
+  // Satisfied on base: the branch adds only tests. Satisfied from an existing
+  // branch: that branch's code is new to QA and still gets reviewed.
+  if (rec.status === 'satisfied' && !f.existing_branch) return rec
+  if (rec.status !== 'implemented' && rec.status !== 'satisfied') return rec
   const v = await agent(reviewPrompt(f, rec), { agentType: 'orch-cheap-reviewer', phase: 'Review', label: `review:${f.id}`, schema: REVIEW })
   if (!v) return { ...rec, status: 'reviewed', review: null, unreviewed: true }
   if (!v.tests_intact) {
@@ -309,6 +322,8 @@ function compact(rec) {
 }
 
 const merged = new Set(A.alreadyMerged || [])
+// Features prepare-wave could not set up (existing work conflicting with QA, ...).
+const prepSkipped = new Map(Object.entries(A.prepareSkipped || {}))
 const escalations = []
 const blocked = []
 const report = []
@@ -320,9 +335,10 @@ for (const w of waves) {
   for (const f of plan.features.filter(x => x.wave === w)) {
     const missing = (f.depends_on || []).filter(d => !merged.has(d))
     if (missing.length) skipped.push({ feature: f.id, stage: 'dependencies', reason: `not merged: ${missing.join(', ')}` })
+    else if (prepSkipped.has(f.id)) skipped.push({ feature: f.id, stage: 'prepare', reason: prepSkipped.get(f.id) })
     else ready.push(f)
   }
-  if (skipped.length) log(`wave ${w}: skipping ${skipped.map(s => s.feature).join(', ')} (unmerged dependencies)`)
+  if (skipped.length) log(`wave ${w}: skipping ${skipped.map(s => `${s.feature} (${s.stage})`).join(', ')}`)
   log(`wave ${w}: ${ready.map(f => f.id).join(', ') || 'nothing ready'}`)
   blocked.push(...skipped)
 
@@ -333,7 +349,7 @@ for (const w of waves) {
     if (r.status === 'blocked') blocked.push({ feature: r.feature, stage: r.stage, reason: r.reason })
   }
 
-  const green = plan.merge_order.filter(id => recs.some(r => r.feature === id && r.status === 'reviewed'))
+  const green = plan.merge_order.filter(id => recs.some(r => r.feature === id && (r.status === 'reviewed' || r.status === 'satisfied')))
   const nextWave = allWaves.find(x => x > w)
   const entry = { wave: w, features: recs.map(compact), skipped }
   report.push(entry)
@@ -348,6 +364,8 @@ for (const w of waves) {
   for (const b of m.blocked) blocked.push({ feature: b.feature, stage: 'merge', reason: `conflict in ${b.files.join(', ')}: ${b.reason}` })
   let prepared = null
   try { prepared = m.prepare_output ? JSON.parse(m.prepare_output) : null } catch (e) { prepared = { unparsed: m.prepare_output } }
+  if (nextWave !== undefined && !(prepared && prepared.prepared)) log(`wave ${nextWave} preparation output unreadable; its features may fail to start`)
+  for (const s of (prepared && prepared.skipped) || []) prepSkipped.set(s.feature, s.reason)
   entry.merge = { merged: m.merged, blocked: m.blocked, qa_green: m.qa_green, qa_head: m.qa_head, failing: m.failing || [], prepared }
   if (!m.qa_green) {
     stopped = { wave: w, reason: `${QA} red after merging wave ${w}`, failing: m.failing || [] }

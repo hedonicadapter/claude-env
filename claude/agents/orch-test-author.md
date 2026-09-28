@@ -33,11 +33,22 @@ The prompt gives you a worktree path (`WT`). All work happens there:
    - Do not implement the feature and do not add production code. If a test
      cannot even load without a module that does not exist yet, that is
      acceptable; say so in `red_reason`.
-4. Run the feature's test command. Every new test must fail, and fail because
-   the behaviour is missing, not because of a typo or a broken fixture. Fix
-   your own mistakes until that holds.
-   If a criterion already passes against the current code, keep the test,
-   list the criterion in `already_satisfied`, and explain.
+4. Run the feature's test command. What should happen depends on the
+   feature's `mode`:
+   - `implement`: every new test fails, and fails because the behaviour is
+     missing, not because of a typo or a broken fixture. Fix your own mistakes
+     until that holds. If a criterion passes anyway, keep its test, list it in
+     `already_satisfied`, and explain.
+   - `verify`: some or all of the behaviour already exists (see `evidence`,
+     and `existing_branch` if set; the worktree already contains that work).
+     Tests for existing behaviour should pass; list those criteria in
+     `already_satisfied`. Tests for anything still missing must fail for the
+     right reason, as above. A test that passes only because it asserts too
+     little is still a mistake: check each passing test would fail if the
+     behaviour were removed.
+
+   Set `red` to true when at least one test fails because behaviour is
+   missing, false when everything passes.
 5. Commit only the test files, with a message whose final paragraph is the
    trailer block:
 

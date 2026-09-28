@@ -11,7 +11,7 @@ trailers.
     orch.py prepare-wave <run-dir> <wave>  create QA + feature worktrees for a wave
                                            (under <repo>/.claude/worktrees/orch/<run-id>/)
     orch.py diff-stat <run-dir>            QA-vs-base size per file, with owning feature
-    orch.py cleanup <run-dir> [--delete-branches]
+    orch.py cleanup <run-dir>              remove this run's worktrees (never branches)
     orch.py citations <run-dir> [--head REF] [--json]
 """
 
@@ -30,6 +30,8 @@ ID_RES = {
     "integration": re.compile(r"^I\d+$"),
 }
 COMPLEXITY = ("S", "M", "L")
+MODES = ("implement", "verify")
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 HOT_RULES = ("regenerate", "append-only", "preassigned", "serialize")
 GLOB_CHARS = "*?["
 
@@ -148,6 +150,14 @@ def validate(plan, cwd=None):
 
     if not RUN_ID_RE.match(str(plan["run_id"])):
         err(f"run_id {plan['run_id']!r}: lowercase letters, digits, dashes only")
+    cwd = cwd or os.getcwd()
+    if git(cwd, "rev-parse", "--verify", "--quiet", f"{plan['base']}^{{commit}}", check=False).returncode:
+        err(f"base {plan['base']!r} is not a commit in this repository")
+    # Every branch the run writes lives under its own prefix, so no step can
+    # ever write to, or clean up, a branch the user owns.
+    prefix = f"orch/{plan['run_id']}/"
+    if not str(plan["integration_branch"]).startswith(prefix):
+        err(f"integration_branch must start with {prefix!r}")
 
     reqs = {}
     for r in plan["requirements"]:
@@ -189,12 +199,44 @@ def validate(plan, cwd=None):
         if br in branches:
             err(f"{fid}: branch {br} also used by {branches[br]}")
         branches[br] = fid
-        if br and git(cwd or os.getcwd(), "check-ref-format", "--branch", br, check=False).returncode:
+        if br and git(cwd, "check-ref-format", "--branch", br, check=False).returncode:
             err(f"{fid}: invalid branch name {br!r}")
+        if br and not br.startswith(prefix):
+            err(f"{fid}: branch {br!r} must start with {prefix!r}; put a branch you already "
+                f"have in existing_branch instead")
         if br == plan["integration_branch"]:
             err(f"{fid}: branch collides with integration_branch")
         if not f.get("owns"):
             err(f"{fid}: owns is empty — every feature must declare the paths it writes")
+
+        mode = f.get("mode", "implement")
+        if mode not in MODES:
+            err(f"{fid}: mode must be implement or verify")
+        if mode == "verify" and not f.get("evidence"):
+            err(f"{fid}: verify mode needs evidence — where the existing implementation lives")
+        existing = f.get("existing_branch")
+        if existing:
+            sha = str(f.get("existing_sha", ""))
+            if mode != "verify":
+                err(f"{fid}: existing_branch requires mode verify")
+            if not SHA_RE.match(sha):
+                err(f"{fid}: existing_branch needs existing_sha, the full commit sha recorded at plan time")
+            elif git(cwd, "cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode:
+                err(f"{fid}: existing_sha {sha[:12]} is not a commit in this repository")
+            else:
+                tip = git(cwd, "rev-parse", "--verify", "--quiet", f"refs/heads/{existing}", check=False).stdout.strip()
+                if not tip:
+                    warn(f"{fid}: branch {existing} not found locally; the run uses the recorded {sha[:12]}")
+                elif tip != sha:
+                    warn(f"{fid}: {existing} moved since planning ({sha[:12]} -> {tip[:12]}); the run uses {sha[:12]}")
+                # Ownership must cover what the branch already changed, or it
+                # collides with same-wave features the plan thinks are disjoint.
+                touched = git(cwd, "diff", "--name-only", f"{plan['base']}...{sha}", check=False).stdout.split()
+                stray = [p for p in touched
+                         if not matches_any(p, f.get("owns", [])) and not matches_any(p, f.get("touches_shared", []))]
+                if stray:
+                    more = f" and {len(stray) - 5} more" if len(stray) > 5 else ""
+                    err(f"{fid}: {existing} already changes {', '.join(stray[:5])}{more}, outside owns/touches_shared")
 
         freqs = f.get("reqs", [])
         for rid in freqs:
@@ -384,7 +426,7 @@ def ensure_worktree(cwd, path, branch, start):
 def on_qa(cwd, qa, fid, branch):
     if branch_exists(cwd, branch):
         return git(cwd, "merge-base", "--is-ancestor", branch, qa, check=False).returncode == 0
-    # Branch deleted after merge (cleanup --delete-branches): trailers still record it.
+    # Branch deleted by hand after merge: trailers still record it.
     log = git(cwd, "log", qa, "--format=%(trailers:key=Feature,valueonly,separator=%x2C)").stdout
     return fid in split_ids(log.replace("\n", ","))
 
@@ -414,8 +456,26 @@ def cmd_prepare_wave(argv):
             out["skipped"].append({"feature": f["id"], "reason": f"not merged into {qa}: {', '.join(unmerged)}"})
             continue
         path = os.path.join(wt_root, f["id"])
+        existing = f.get("existing_sha")
+        if existing and not branch_exists(cwd, f["branch"]):
+            # The run works on its own branch from the recorded sha; the user's branch is never touched.
+            git(cwd, "branch", f["branch"], existing)
         # Start from QA's tip, which by now carries every earlier wave.
         status = ensure_worktree(cwd, path, f["branch"], qa)
+        if existing and status != "reused":
+            # Existing work predates QA: bring it up to base + earlier waves before anyone builds on it.
+            res = git(path, "merge", "--no-edit", qa, check=False)
+            if res.returncode:
+                conflicts = git(path, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
+                git(path, "merge", "--abort", check=False)
+                git(cwd, "worktree", "remove", "--force", path, check=False)
+                out["skipped"].append({
+                    "feature": f["id"],
+                    "reason": f"existing work conflicts with {qa} in {', '.join(conflicts) or 'unknown files'}; "
+                              f"merge {qa} into {f['branch']} by hand, then re-run prepare-wave",
+                })
+                continue
+            status += "+synced"
         out["prepared"][f["id"]] = {"worktree": path, "branch": f["branch"], "status": status}
     print(json.dumps(out, indent=2, ensure_ascii=False))
 
@@ -454,9 +514,9 @@ def cmd_diff_stat(argv):
 
 
 def cmd_cleanup(argv):
-    if not argv:
-        raise Fail("usage: orch.py cleanup <run-dir> [--delete-branches]")
-    run_dir, delete = argv[0], "--delete-branches" in argv[1:]
+    if len(argv) != 1:
+        raise Fail("usage: orch.py cleanup <run-dir>  (worktrees only; branches are never deleted)")
+    run_dir = argv[0]
     plan = load_plan(run_dir)
     cwd = repo_root(os.getcwd())
     wt_root = worktree_root(cwd, plan["run_id"])
@@ -480,23 +540,9 @@ def cmd_cleanup(argv):
             os.rmdir(path)
         except OSError:
             break
-    deleted, branches_kept = [], []
-    if delete:
-        for f in plan["features"]:
-            if not branch_exists(cwd, f["branch"]):
-                continue
-            ok = git(cwd, "merge-base", "--is-ancestor", f["branch"], plan["integration_branch"], check=False)
-            if ok.returncode:
-                branches_kept.append({"branch": f["branch"], "reason": "not merged into QA"})
-                continue
-            # -D only after the ancestry check above; git still refuses while a kept worktree has it checked out.
-            res = git(cwd, "branch", "-D", f["branch"], check=False)
-            if res.returncode:
-                branches_kept.append({"branch": f["branch"], "reason": res.stderr.strip()})
-            else:
-                deleted.append(f["branch"])
-    print(json.dumps({"removed": removed, "kept": kept, "deleted_branches": deleted,
-                      "branches_kept": branches_kept}, indent=2, ensure_ascii=False))
+    # Branches are left alone on purpose: deleting them is the user's call.
+    left = git(cwd, "for-each-ref", "--format=%(refname:short)", f"refs/heads/orch/{plan['run_id']}/").stdout.split()
+    print(json.dumps({"removed": removed, "kept": kept, "branches_left": left}, indent=2, ensure_ascii=False))
 
 
 # ------------------------------------------------------------ citations
@@ -536,6 +582,17 @@ def build_citations(run_dir, head=None):
     cwd = repo_root(os.getcwd())
     head = head or plan["integration_branch"]
     commits = collect_commits(cwd, plan["base"], head)
+    # Commits from an existing branch predate the run and carry no trailers:
+    # attribute them to the feature that adopted them.
+    adopted = {}
+    for f in plan["features"]:
+        if f.get("existing_sha"):
+            for sha in git(cwd, "rev-list", f"{plan['base']}..{f['existing_sha']}", check=False).stdout.split():
+                adopted.setdefault(sha, f)
+    for c in commits:
+        f = adopted.get(c["sha"])
+        if f and not c["reqs"]:
+            c.update(reqs=list(f["reqs"]), features=[f["id"]], pre_existing=f.get("existing_branch", True))
 
     findings_path = os.path.join(run_dir, "findings.json")
     decisions_path = os.path.join(run_dir, "decisions.json")
@@ -558,7 +615,10 @@ def build_citations(run_dir, head=None):
             "id": rid, "text": r["text"], "source": r.get("source", ""),
             "features": [{"id": fid, "title": f["title"]} for fid, f in feats.items() if rid in f.get("reqs", [])],
             "integration": [i["id"] for i in plan.get("integration", []) if rid in i.get("reqs", [])],
-            "commits": [{"short": c["short"], "subject": c["subject"], "features": c["features"]} for c in rc],
+            "commits": [{"short": c["short"], "subject": c["subject"], "features": c["features"],
+                         "pre_existing": c.get("pre_existing")} for c in rc],
+            "evidence": [{"feature": fid, "where": e} for fid, f in feats.items()
+                         if rid in f.get("reqs", []) and f.get("mode") == "verify" for e in f.get("evidence", [])],
             "files": [{"path": p, "added": a, "removed": d} for p, (a, d) in sorted(files.items())],
             "findings": [
                 {"id": q["id"], "severity": q.get("severity"), "title": q.get("title"),
@@ -588,8 +648,11 @@ def render_markdown(cit):
             lines.append("- Features: " + ", ".join(f"{f['id']} {f['title']}" for f in r["features"]))
         if r["integration"]:
             lines.append("- Integration checks: " + ", ".join(r["integration"]))
+        for e in r["evidence"]:
+            lines.append(f"- Existing implementation ({e['feature']}): {e['where']}")
         for c in r["commits"]:
-            tag = f" ({', '.join(c['features'])})" if c["features"] else ""
+            tags = list(c["features"]) + ([f"pre-existing on {c['pre_existing']}"] if c.get("pre_existing") else [])
+            tag = f" ({', '.join(tags)})" if tags else ""
             lines.append(f"- `{c['short']}` {c['subject']}{tag}")
         if r["files"]:
             lines.append("- Files: " + ", ".join(f"`{f['path']}` +{f['added']}/−{f['removed']}" for f in r["files"]))

@@ -48,7 +48,35 @@ Find, and record in the plan:
   barrel `index` exports, migration directories, i18n catalogs, snapshot
   files, CI config, changelogs, shared config/env schemas.
 
-### 3. Decompose into features
+### 3. What already exists
+
+Some requirements may already be met, fully or in part, on `base` or on
+branches the user names. Check before planning, for each requirement:
+
+- **On `base`**: search for the behaviour (code, routes, config, existing
+  tests). Record where it lives as `evidence` (`path` or `path:line`).
+- **On a named branch**: record the branch as `existing_branch` and its
+  current tip as `existing_sha` (`git rev-parse <branch>`). Read
+  `git diff <base>...<branch>` to see what it already does. The run copies
+  that work onto its own branch; the user's branch is never modified.
+
+Then classify:
+
+- **Missing**: plan a normal feature (`mode: "implement"`).
+- **Present or partly present**: plan a feature with `mode: "verify"` and its
+  `evidence`. Write acceptance criteria for the whole requirement, not just
+  the gap. The test author runs them against the existing code: criteria that
+  pass are recorded as already satisfied, and the implementer builds only
+  what fails. If everything passes, the feature merges its tests only, and the
+  citation map shows the requirement as met by existing code. Don't mark a
+  requirement out of scope just because it looks done: the tests are how that
+  gets confirmed.
+
+A feature with an `existing_branch` must list every path that branch already
+changes in `owns` or `touches_shared`; the validator checks this against the
+real diff.
+
+### 4. Decompose into features
 
 A feature is a vertical slice that one agent can implement and test on its own
 branch:
@@ -61,6 +89,9 @@ branch:
 - `owns`: globs for every path the feature writes, including its tests.
 - `touches_shared`: hot files it must change (each needs a `hot_files` rule).
 - `tasks`: short implementation steps.
+- `branch`: always `orch/<run-id>/F<n>-<slug>`, a new branch the run owns.
+  Never an existing branch: that goes in `existing_branch`.
+- `mode`, `evidence`, `existing_branch`, `existing_sha`: from step 3.
 - `complexity`:
   - `S`: a few files, an existing pattern to copy, no design decisions.
     Starts on a cheaper model.
@@ -68,7 +99,7 @@ branch:
   - `L`: cross-cutting, novel, or subtle (concurrency, security, data
     migration).
 
-### 4. Merge-conflict strategy
+### 5. Merge-conflict strategy
 
 1. **Ownership matrix.** List each feature's `owns` globs side by side.
    Features in the same wave must not overlap. Resolve every overlap with one
@@ -96,14 +127,14 @@ branch:
    features, an `I<n>` check stating the cross-feature behaviour to test on
    the merged result.
 
-### 5. Is fan-out worth it?
+### 6. Is fan-out worth it?
 
 Two features or fewer, or one chain where each feature depends on the last:
 recommend doing the work in a single session. Fan-out pays only when there are
 independent pieces to hand off; otherwise it adds a plan, handoffs and merges
 that one context gets for free.
 
-### 6. Write and validate
+### 7. Write and validate
 
 ```
 ORCH validate <plan.json>
@@ -112,10 +143,11 @@ ORCH validate <plan.json>
 Fix every error and re-run until `ok` is true. Treat warnings as questions to
 answer in the summary, not noise.
 
-### 7. Present
+### 8. Present
 
 A compact summary: requirements with the features that cite them, a features
-table (id, title, wave, complexity, owns), the hot-file rules, the merge order,
+table (id, title, wave, complexity, mode, owns), what already exists and where
+(with any existing branches), the hot-file rules, the merge order,
 the integration checks, and each overlap you resolved and how. Include the
 validator's agent estimate.
 
@@ -166,15 +198,35 @@ validator's agent estimate.
         { "id": "F1.A2", "req": "R2", "criterion": "that request gets a 302 to /login?expired=1" }
       ],
       "test_command": "npm test -- tests/middleware/expiry.test.ts"
+    },
+    {
+      "id": "F2",
+      "title": "Login notice for expired sessions",
+      "branch": "orch/2026-09-28-session-auth/F2-login-notice",
+      "reqs": ["R2"],
+      "wave": 0,
+      "depends_on": [],
+      "complexity": "S",
+      "mode": "verify",
+      "evidence": ["src/pages/login.tsx:41 renders ?expired=1 notice (branch alex/login-notice)"],
+      "existing_branch": "alex/login-notice",
+      "existing_sha": "<40-character sha of alex/login-notice at plan time>",
+      "owns": ["src/pages/login.tsx", "tests/pages/login.test.tsx"],
+      "tasks": ["Confirm the notice renders; add it if missing"],
+      "acceptance": [
+        { "id": "F2.A1", "req": "R2", "criterion": "/login?expired=1 shows 'Your session expired, please sign in again'" }
+      ],
+      "test_command": "npm test -- tests/pages/login.test.tsx"
     }
   ],
   "hot_files": [
     { "path": "package-lock.json", "rule": "regenerate", "command": "npm install --package-lock-only" },
     { "path": "src/middleware/index.ts", "rule": "append-only", "note": "one export line per feature, alphabetical block at the end" }
   ],
-  "merge_order": ["F0", "F1"],
+  "merge_order": ["F0", "F2", "F1"],
   "integration": [
-    { "id": "I1", "reqs": ["R1"], "features": ["F0", "F1"], "criterion": "a session touched via the store stays valid through the middleware for 29 minutes" }
+    { "id": "I1", "reqs": ["R1"], "features": ["F0", "F1"], "criterion": "a session touched via the store stays valid through the middleware for 29 minutes" },
+    { "id": "I2", "reqs": ["R2"], "features": ["F1", "F2"], "criterion": "an idle-expired request ends on /login showing the expired notice" }
   ],
   "out_of_scope": []
 }

@@ -240,7 +240,9 @@ two human gates; two workflows do the parallel work:
    merge conflict up front: wave-0 seams for shared code, rules for hot files
    (`regenerate`, `append-only`, `preassigned`, `serialize`), waves, merge
    order, and integration checks for requirements that span features.
-   `orch.py validate` rejects plans that break any of that.
+   `orch.py validate` rejects plans that break any of that. Requirements that
+   already exist, on base or on a branch the user names, become `verify`
+   features: tests confirm what is there and only the gap gets implemented.
 2. The user approves the plan.
 3. `feature-fanout.js`, per wave: a test author writes failing acceptance
    tests, an implementer makes them pass without touching them (retried once
@@ -278,6 +280,11 @@ Two choices that look wrong at a glance:
   handed from one throwaway checkout to the next, and git refuses to check out
   a branch another worktree still holds. Script-made worktrees persist across
   stages and are removed by `orch.py cleanup`.
+- **The run never writes to or deletes a branch it did not create.** Every
+  branch it writes is under `orch/<run-id>/` (the validator enforces it). An
+  existing branch is copied onto one of those at the sha recorded in the plan,
+  then brought up to date with QA there. `orch.py cleanup` removes worktrees
+  only and lists the branches left behind.
 - **Worktrees live inside the project, run state does not.** Worktrees go to
   `<repo>/.claude/worktrees/orch/<run-id>/`: agents edit files there, and a
   path outside the project would put every one of those edits outside the

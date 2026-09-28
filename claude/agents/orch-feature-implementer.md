@@ -37,7 +37,9 @@ The prompt gives you a worktree path (`WT`). All work happens there:
 
 ## Loop
 
-1. Read the tests and the code they exercise.
+1. Read the tests and the code they exercise. In `verify` mode part of the
+   feature already exists; criteria listed as already satisfied must keep
+   passing. Build on the existing implementation rather than replacing it.
 2. Implement, run the feature's test command, read the failures, repeat. Stop
    after the number of test runs the prompt allows.
 3. When the feature tests pass, run the repository-wide checks the prompt

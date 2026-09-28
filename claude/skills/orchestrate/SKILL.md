@@ -71,6 +71,11 @@ Gather them from the arguments, named files, or issue links. Ask about
 ambiguities now with AskUserQuestion. A question here costs one turn; the
 same question after fan-out costs a wave.
 
+Also ask, if the user has not said, whether any of this already exists: on
+`base`, or on branches they can name. Pass both to `plan-features`, which
+turns existing work into `verify` features instead of re-implementing it.
+Existing branches are only read and copied; the run never commits to them.
+
 ### 2. Run directory
 
 Pick a run id: date plus a short slug, e.g. `2026-09-28-session-auth`.
@@ -113,14 +118,18 @@ ORCH prepare-wave $RUN_DIR <lowest wave>
 ```
 
 This creates the QA branch and worktree and the first wave's worktrees, and
-prints `worktree_root`. Then:
+prints `worktree_root`. If it lists anything under `skipped` (for example an
+existing branch that conflicts with `base`), show the user why and ask:
+resolve it now (merge `base` into that feature's `orch/` branch by hand, then
+re-run `prepare-wave`), or continue without it. Pass anything left skipped as
+`prepareSkipped: { F<n>: reason }`. Then:
 
 ```
 Workflow({
   scriptPath: "<skill-dir>/workflows/feature-fanout.js",
   args: { plan: <contents of plan.json>, runDir: "<RUN_DIR>",
           worktreeRoot: "<WT_ROOT>", orchPy: "<skill-dir>/scripts/orch.py",
-          maxIterations: 4 }
+          maxIterations: 4, prepareSkipped: <from above, or {}> }
 })
 ```
 
@@ -129,7 +138,8 @@ poll. Write the result to `$RUN_DIR/fanout.json`, then confirm the main
 checkout is still clean. Agents are told to stay in their worktrees; if one
 did not, show the user the stray changes and do not commit them.
 
-Report per wave: merged, blocked (with stage and reason), escalation count.
+Report per wave: merged, satisfied by existing code (`status: satisfied`),
+blocked (with stage and reason), escalation count.
 
 ### 6. Blocked features and stops
 
@@ -224,11 +234,12 @@ Ask how to land QA: merge `orch/<run-id>/qa` into `base` in the main checkout
 pull request only if the user asks. In a cloud session only the designated
 branch can be pushed, so landing means merging into that branch.
 
-After landing, offer `ORCH cleanup $RUN_DIR --delete-branches`. It removes
-clean worktrees and any leftover verifier scratch worktrees, and deletes
-feature branches already merged into QA; it keeps anything uncommitted or
-unmerged and says so. `RUN_DIR` itself stays, with the plan, findings and
-decisions.
+After landing, offer `ORCH cleanup $RUN_DIR`. It removes clean worktrees and
+any leftover verifier scratch worktrees, keeps any worktree with uncommitted
+changes, and never deletes a branch. It lists the run's remaining
+`orch/<run-id>/` branches; tell the user they can delete them with
+`git branch -D` once they no longer need them. `RUN_DIR` itself stays, with
+the plan, findings and decisions.
 
 ## Rules
 
