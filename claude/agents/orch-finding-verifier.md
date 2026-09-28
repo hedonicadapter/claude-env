@@ -23,8 +23,8 @@ you are done.
 - **Uncorroborated findings** (only one source reported it): try to refute
   it. Read the code path, check callers and guards, reproduce if cheap.
   Default to `real: false` when you cannot establish the failure scenario.
-- **Corroborated findings** (the final review and a per-feature reviewer both
-  reported it): assume it is real unless you find concrete evidence it is not.
+- **Corroborated findings** (two or more independent sources reported it):
+  assume it is real unless you find concrete evidence it is not.
 - Adjust the severity if the evidence warrants it, and say why.
 
 ## Fix options

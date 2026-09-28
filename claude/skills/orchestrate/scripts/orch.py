@@ -10,6 +10,7 @@ trailers.
     orch.py validate <plan.json>           check coverage, ownership, waves, merge order
     orch.py prepare-wave <run-dir> <wave>  create QA + feature worktrees for a wave
                                            (under <repo>/.claude/worktrees/orch/<run-id>/)
+    orch.py diff-stat <run-dir>            QA-vs-base size per file, with owning feature
     orch.py cleanup <run-dir> [--delete-branches]
     orch.py citations <run-dir> [--head REF] [--json]
 """
@@ -310,8 +311,9 @@ def estimate_agents(plan):
     feats = plan.get("features", [])
     waves = len({f.get("wave") for f in feats})
     fanout = 3 * len(feats) + waves
-    review = (1 if plan.get("integration") else 0) + 2  # final review + consolidation
-    return {"fanout": fanout, "review_base": review,
+    integration = 1 if plan.get("integration") else 0
+    # 3-8 finders (sized by diff at review time) + consolidation.
+    return {"fanout": fanout, "review_min": integration + 3 + 1, "review_max": integration + 8 + 1,
             "note": "plus one implementer retry per red feature and one verifier per finding"}
 
 
@@ -416,6 +418,36 @@ def cmd_prepare_wave(argv):
         status = ensure_worktree(cwd, path, f["branch"], qa)
         out["prepared"][f["id"]] = {"worktree": path, "branch": f["branch"], "status": status}
     print(json.dumps(out, indent=2, ensure_ascii=False))
+
+
+# ------------------------------------------------------------ diff-stat
+
+
+def owner(path, feats):
+    for f in feats:
+        if any(fnmatch.fnmatch(path, g) or path == g for g in f.get("owns", [])):
+            return f["id"]
+    return None
+
+
+def cmd_diff_stat(argv):
+    """Sizes the final review: the workflow cannot run git itself."""
+    if len(argv) != 1:
+        raise Fail("usage: orch.py diff-stat <run-dir>")
+    plan = load_plan(argv[0])
+    cwd = repo_root(os.getcwd())
+    out = git(cwd, "diff", "--numstat", f"{plan['base']}...{plan['integration_branch']}").stdout
+    files, total = [], 0
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3:
+            continue
+        # Binary files report "-"; count them as one line so they still get a reviewer.
+        added = int(parts[0]) if parts[0].isdigit() else 1
+        removed = int(parts[1]) if parts[1].isdigit() else 0
+        total += added + removed
+        files.append({"path": parts[2], "lines": added + removed, "feature": owner(parts[2], plan["features"])})
+    print(json.dumps({"lines": total, "files": files}, indent=2, ensure_ascii=False))
 
 
 # -------------------------------------------------------------- cleanup
@@ -595,6 +627,7 @@ COMMANDS = {
     "store": cmd_store,
     "validate": cmd_validate,
     "prepare-wave": cmd_prepare_wave,
+    "diff-stat": cmd_diff_stat,
     "cleanup": cmd_cleanup,
     "citations": cmd_citations,
 }

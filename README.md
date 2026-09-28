@@ -244,12 +244,14 @@ two human gates; two workflows do the parallel work:
 2. The user approves the plan.
 3. `feature-fanout.js`, per wave: a test author writes failing acceptance
    tests, an implementer makes them pass without touching them (retried once
-   at higher effort when red), a cheap reviewer runs `/code-review low --fix`
-   and escalates what it should not fix, and a merger lands the wave on the
-   QA branch.
-4. `qa-review.js`: integration tests on QA, a max-effort review of QA against
-   base, deduplication with the escalated notes, and one adversarial verifier
-   per finding that also drafts the fix options.
+   at higher effort when red), a cheap single-pass reviewer fixes what is
+   local and escalates the rest, and a merger lands the wave on the QA
+   branch.
+4. `qa-review.js`: integration tests on QA, then 3–8 parallel finders review
+   QA against base (feature areas split by diff size, plus one on
+   requirement conformance and one on feature interactions), then
+   deduplication with the escalated notes, and one adversarial verifier per
+   finding that also drafts the fix options.
 5. The main session walks the user through each finding, highest severity
    first, applies the chosen fixes, and prints the citation map: every
    requirement with its features, commits, files and finding decisions, built
@@ -260,10 +262,16 @@ Model and effort per role are set in each `agents/orch-*.md` frontmatter (the
 table is in `skills/orchestrate/SKILL.md`). The session default is Opus at
 `xhigh`, which every subagent would otherwise inherit; the presets move the
 bulk of the tokens (implementation, cheap review, merges) to cheaper settings
-and reserve Fable at `max` for the one final review.
+and put Fable at `high` on the final-review finders.
 
 Two choices that look wrong at a glance:
 
+- **No agent calls `/code-review`.** That skill fans out to its own finder
+  subagents, and subagents are not given the Agent tool (checked: a
+  subagent's tool list has `Skill` but no `Agent`), so inside one it would
+  quietly degrade to a single pass. The final review's fan-out is done by
+  `qa-review.js` launching the finders itself, sized with the skill's rule
+  of about one finder per 150 diff lines.
 - **Feature worktrees are made by `orch.py`, not by the Workflow tool's
   `isolation: 'worktree'`.** Each feature passes through three agents in
   sequence. Harness worktrees are per agent, so the branch would have to be
@@ -428,13 +436,10 @@ the `official` marketplace only) exist for the same reason.
   against a scratch repository (validation, wave preparation, citations,
   cleanup), and both workflow scripts are tested under a mock runtime with
   stubbed agents (retry ladder, blocked-dependency skipping, stop on red QA,
-  Fable-to-Opus fallback, no finding lost in dedup). Still to confirm live:
-  - that `agentType` in a workflow `agent()` call picks up the agent file's
-    `model`/`effort` frontmatter — if not, every role silently runs on the
-    session's Opus `xhigh`;
-  - that the `code-review` skill runs inside a subagent. Both reviewer agents
-    fall back to reviewing the diff themselves and report `used_skill: false`
-    when it does not.
+  Fable-to-Opus fallback, finder sizing, no finding lost in dedup). Still to
+  confirm live: that `agentType` in a workflow `agent()` call picks up the
+  agent file's `model`/`effort` frontmatter — if not, every role silently
+  runs on the session's Opus `xhigh`.
 - `code-simplifier@official` — confirm the plugin name with
   `/plugin marketplace add anthropics/claude-plugins-official` then `/plugin`.
 - `bin/rtk-linux-x86_64` is not committed yet, so `install.sh` falls back to

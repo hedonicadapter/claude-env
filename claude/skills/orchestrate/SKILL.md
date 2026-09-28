@@ -1,6 +1,6 @@
 ---
 name: orchestrate
-description: Turn requirements into merged, reviewed code. Plans features with a merge-conflict strategy, waits for plan approval, fans out one test-first implementer per feature in its own git worktree, cheap-reviews and merges each wave into a QA branch, runs a max-effort review of QA against base, walks the user through each finding, and finishes with a requirement citation map.
+description: Turn requirements into merged, reviewed code. Plans features with a merge-conflict strategy, waits for plan approval, fans out one test-first implementer per feature in its own git worktree, cheap-reviews and merges each wave into a QA branch, reviews QA against base with parallel finder agents, walks the user through each finding, and finishes with a requirement citation map.
 disable-model-invocation: true
 argument-hint: <requirements text, file path, or issue link>
 ---
@@ -32,17 +32,23 @@ The repository itself only gains commits on this run's own branches.
 ## Roles and presets
 
 Presets are in each agent's frontmatter (`agents/orch-*.md`); the workflows
-override them only for the retry ladder.
+override them only for the retry ladder and the Fable fallback.
+
+No agent calls `/code-review`. That skill fans out to its own subagents, and
+subagents are not given the Agent tool, so inside one it would silently run
+as a single pass. The per-feature review is a single pass on purpose; the
+final review's fan-out is done by `qa-review.js` itself, which launches the
+finders directly.
 
 | Role | Agent | Model · effort |
 |---|---|---|
 | Plan, gates, triage | main session | session model (Opus xhigh by default) |
 | Acceptance tests | `orch-test-author` | Opus · medium |
 | Implementation | `orch-feature-implementer` | Opus · medium; `S` features Sonnet · medium; red → one retry at Opus · xhigh |
-| Cheap review `--fix` | `orch-cheap-reviewer` | Sonnet · low |
+| Cheap review with fixes | `orch-cheap-reviewer` | Sonnet · low |
 | Wave merge | `orch-qa-merger` | Sonnet · low |
 | Integration tests | `orch-integration-tester` | Opus · high |
-| Final review | `orch-final-reviewer` | Fable · max, falls back to Opus · max |
+| Final review, 3–8 parallel finders | `orch-review-finder` | Fable · high, each falls back to Opus · high |
 | Dedupe findings | `orch-finding-consolidator` | Haiku |
 | Verify + fix options | `orch-finding-verifier` | Opus · high |
 | Apply chosen fixes | `orch-fix-applier` | Opus · medium |
@@ -90,8 +96,9 @@ Show the plan summary from `plan-features`, plus:
 
 - the presets table above;
 - the agent estimate from `validate`: fan-out is about 3 agents per feature
-  plus one merger per wave, and review is 3 agents plus one verifier per
-  finding. Above 2 features this exceeds the default workflow-size guideline
+  plus one merger per wave; review is 3–8 finders (about one per 150 diff
+  lines), one consolidator, the integration tester if there are integration
+  checks, and one verifier per finding. Above 2 features this exceeds the default workflow-size guideline
   of about 10 agents; the user can raise it under "Dynamic workflow size" in
   `/config`.
 
@@ -150,16 +157,24 @@ or deferred by the user.
 ### 7. QA review
 
 ```
+ORCH diff-stat $RUN_DIR
+```
+
+This prints the QA-vs-base diff size per file and the feature owning each
+file; the workflow uses it to size and split the review. Then:
+
+```
 Workflow({
   scriptPath: "<skill-dir>/workflows/qa-review.js",
   args: { plan: <plan.json>, runDir: "<RUN_DIR>", worktreeRoot: "<WT_ROOT>",
-          escalations: <fanout.json escalations> }
+          diff: <diff-stat output>, escalations: <fanout.json escalations> }
 })
 ```
 
-Write the result to `$RUN_DIR/findings.json`. Tell the user if
-`review_model` is `opus-fallback` (Fable was unavailable: it needs 30-day data
-retention), and how many findings the verifiers dropped as not real.
+Write the result to `$RUN_DIR/findings.json`. From its `review` summary, tell
+the user how many finders ran, any that fell back to Opus (Fable needs 30-day
+data retention), any that returned nothing (their slice is unreviewed), and
+how many findings the verifiers dropped as not real.
 
 ### 8. Triage, one finding at a time
 

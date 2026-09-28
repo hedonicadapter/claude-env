@@ -5,7 +5,7 @@ export const meta = {
   phases: [
     { title: 'Tests', detail: 'acceptance tests per feature (orch-test-author)' },
     { title: 'Implement', detail: 'test/implement loop, retried at xhigh when red (orch-feature-implementer)' },
-    { title: 'Review', detail: 'code-review low --fix (orch-cheap-reviewer)', model: 'sonnet' },
+    { title: 'Review', detail: 'single-pass review with fixes (orch-cheap-reviewer)', model: 'sonnet' },
     { title: 'Merge', detail: 'wave merge into QA, next wave prepared (orch-qa-merger)', model: 'sonnet' },
   ],
 }
@@ -95,7 +95,6 @@ const IMPL = {
 const REVIEW = {
   type: 'object',
   properties: {
-    used_skill: { type: 'boolean', description: 'false when the fallback manual review ran' },
     fixed: {
       type: 'array',
       items: { type: 'object', properties: { file: { type: 'string' }, line: { type: 'integer' }, summary: { type: 'string' } }, required: ['file', 'summary'] },
@@ -105,7 +104,7 @@ const REVIEW = {
     tests_green: { type: 'boolean' },
     head: { type: 'string' },
   },
-  required: ['used_skill', 'fixed', 'escalate', 'tests_intact', 'tests_green', 'head'],
+  required: ['fixed', 'escalate', 'tests_intact', 'tests_green', 'head'],
 }
 const MERGE = {
   type: 'object',
@@ -305,7 +304,7 @@ function compact(rec) {
     tests: rec.tests && { count: rec.tests.tests.length, commit: rec.tests.commit, already_satisfied: rec.tests.already_satisfied || [] },
     impl: rec.impl && { status: rec.impl.status, head: rec.impl.head, test_runs: rec.impl.test_runs, summary: rec.impl.summary },
     attempts: rec.attempts,
-    review: rec.review && { used_skill: rec.review.used_skill, fixed: rec.review.fixed.length, escalated: rec.review.escalate.length, head: rec.review.head },
+    review: rec.review && { fixed: rec.review.fixed.length, escalated: rec.review.escalate.length, head: rec.review.head },
   }
 }
 

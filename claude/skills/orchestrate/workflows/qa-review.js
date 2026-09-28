@@ -1,16 +1,17 @@
 export const meta = {
   name: 'orchestrate-qa-review',
-  description: 'Integration tests on QA, max-effort review against base, consolidation with escalated notes, per-finding verification with fix options',
+  description: 'Integration tests on QA, parallel finder review against base, consolidation with escalated notes, per-finding verification with fix options',
   whenToUse: 'Called by the /orchestrate skill once feature fan-out has merged into QA',
   phases: [
     { title: 'Integration', detail: 'cross-feature tests and fixes (orch-integration-tester)' },
-    { title: 'Review', detail: 'code-review max + requirement conformance (orch-final-reviewer)', model: 'fable' },
+    { title: 'Review', detail: '3-8 parallel finders: areas + requirements + interactions (orch-review-finder)', model: 'fable' },
     { title: 'Consolidate', detail: 'dedupe findings with escalations (orch-finding-consolidator)', model: 'haiku' },
     { title: 'Verify', detail: 'refute or confirm each finding, propose fixes (orch-finding-verifier)' },
   ],
 }
 
-// args: { plan, runDir, worktreeRoot, escalations?, maxVerify? }
+// args: { plan, runDir, worktreeRoot, diff?, escalations?, maxVerify? }
+// diff: output of `orch.py diff-stat`, which sizes and splits the review.
 const A = args || {}
 for (const k of ['plan', 'runDir', 'worktreeRoot']) {
   if (!A[k]) throw new Error(`args.${k} is required`)
@@ -60,7 +61,6 @@ const INTEG = {
 const REVIEW = {
   type: 'object',
   properties: {
-    used_skill: { type: 'boolean', description: 'false when the fallback manual review ran' },
     findings: {
       type: 'array',
       items: {
@@ -70,7 +70,7 @@ const REVIEW = {
       },
     },
   },
-  required: ['used_skill', 'findings'],
+  required: ['findings'],
 }
 const CONSOL = {
   type: 'object',
@@ -138,11 +138,53 @@ Checks:
 ${CHECKS}`
 }
 
-function reviewPrompt() {
-  return `Review orchestrated run ${plan.run_id}: every change on QA against its base.
+// Whole-diff lenses every review gets; the remaining finders split the diff by area.
+const FIXED = [
+  { name: 'requirements', lens: 'requirements' },
+  { name: 'interactions', lens: 'interactions' },
+]
+
+// Sizing follows /code-review: about one finder per 150 diff lines, 2 to 8.
+// Area finders get whole features, bin-packed by diff size, so each goes deep
+// on its own slice; files no feature owns go into the lightest bin.
+function planFinders() {
+  const diff = A.diff
+  if (!diff || !Array.isArray(diff.files)) {
+    log('no diff stats passed; one area finder covers the whole diff')
+    return [{ name: 'area-1', lens: 'area', features: plan.features.map(f => f.id), files: [] }, ...FIXED]
+  }
+  const total = Math.max(2, Math.min(8, Math.ceil(diff.lines / 150)))
+  const groups = {}
+  for (const f of diff.files) {
+    const key = f.feature || 'shared'
+    if (!groups[key]) groups[key] = { key, lines: 0, files: [] }
+    groups[key].lines += f.lines
+    groups[key].files.push(f.path)
+  }
+  const ordered = Object.values(groups).sort((a, b) => b.lines - a.lines || a.key.localeCompare(b.key))
+  const count = Math.min(Math.max(1, total - FIXED.length), ordered.length)
+  const bins = Array.from({ length: count }, (_, i) => ({ name: `area-${i + 1}`, lens: 'area', features: [], files: [], lines: 0 }))
+  for (const g of ordered) {
+    const bin = bins.reduce((m, b) => (b.lines < m.lines ? b : m))
+    if (g.key !== 'shared') bin.features.push(g.key)
+    bin.files.push(...g.files)
+    bin.lines += g.lines
+  }
+  return [...bins, ...FIXED]
+}
+
+function finderPrompt(fd) {
+  const scope = fd.lens === 'area'
+    ? `Features: ${fd.features.join(', ') || 'none (shared files only)'}
+Files:
+${fd.files.join('\n') || '(all changed files)'}`
+    : 'Scope: the whole diff.'
+  return `Final review of orchestrated run ${plan.run_id}. Your lens: ${fd.lens}.
 
 QA_WT=${QA_WT}
 BASE=${BASE}
+
+${scope}
 
 Requirements, verbatim:
 ${requirements}
@@ -167,7 +209,7 @@ Scratch worktree path, if you need one: ${WT_ROOT}/scratch-${q.key}
 Finding:
 ${JSON.stringify(q, null, 2)}
 
-${q.corroborated ? 'Corroborated: the final review and a per-feature reviewer both reported it.' : 'Uncorroborated: only one source reported it. Try to refute it.'}
+${q.corroborated ? `Corroborated: independent sources reported it (${q.sources.join(', ')}).` : 'Uncorroborated: only one source reported it. Try to refute it.'}
 
 Requirements it cites:
 ${plan.requirements.filter(r => (q.reqs || []).includes(r.id)).map(r => `${r.id}: ${r.text}`).join('\n') || 'none'}`
@@ -198,18 +240,31 @@ if ((plan.integration || []).length) {
 
 // ---- Review
 phase('Review')
-let reviewModel = 'preset'
-let review = await agent(reviewPrompt(), { agentType: 'orch-final-reviewer', schema: REVIEW, label: 'review:final' })
-if (!review) {
-  // Fable needs 30-day data retention; zero-retention orgs get a 400.
-  log('final review failed on its preset model; retrying on opus/max')
-  reviewModel = 'opus-fallback'
-  review = await agent(reviewPrompt(), { agentType: 'orch-final-reviewer', schema: REVIEW, label: 'review:final:opus', model: 'opus', effort: 'max' })
+const finders = planFinders()
+log(`final review: ${finders.length} finders (${finders.map(f => f.name).join(', ')})`)
+const fellBack = []
+// Barrier: consolidation needs every finder's output at once.
+const found = await parallel(finders.map(fd => async () => {
+  let r = await agent(finderPrompt(fd), { agentType: 'orch-review-finder', schema: REVIEW, phase: 'Review', label: `find:${fd.name}` })
+  if (!r) {
+    // Fable needs 30-day data retention; zero-retention orgs get a 400.
+    fellBack.push(fd.name)
+    r = await agent(finderPrompt(fd), { agentType: 'orch-review-finder', schema: REVIEW, phase: 'Review', label: `find:${fd.name}:opus`, model: 'opus', effort: 'high' })
+  }
+  return r && { finder: fd.name, findings: r.findings }
+}))
+const failed = finders.filter((fd, i) => !found[i]).map(fd => fd.name)
+if (failed.length === finders.length) throw new Error('every final-review finder failed on both its preset model and the opus fallback')
+if (failed.length) log(`no result from ${failed.join(', ')}: those slices are unreviewed`)
+if (fellBack.length) log(`${fellBack.length} finder(s) fell back to opus/high`)
+const reviewSummary = {
+  finders: finders.map(fd => ({ name: fd.name, lens: fd.lens, features: fd.features, files: fd.files ? fd.files.length : undefined })),
+  fell_back: fellBack,
+  failed,
 }
-if (!review) throw new Error('final review failed on both the preset model and the opus fallback')
 
 const inputs = [
-  ...review.findings.map(f => ({ ...f, source: 'review' })),
+  ...found.filter(Boolean).flatMap(r => r.findings.map(f => ({ ...f, source: `review:${r.finder}` }))),
   ...escalations.map(e => ({ ...e, source: e.source || `escalation:${e.feature || '?'}` })),
   ...integrationFindings,
 ]
@@ -217,7 +272,7 @@ const integrationSummary = integration && {
   green: integration.green, tests: integration.tests.length, fixes: integration.fixes, head: integration.head,
 }
 if (!inputs.length) {
-  return { integration: integrationSummary, review_model: reviewModel, used_skill: review.used_skill, findings: [], dropped: [], unverified: [] }
+  return { integration: integrationSummary, review: reviewSummary, findings: [], dropped: [], unverified: [] }
 }
 
 // ---- Consolidate
@@ -233,6 +288,8 @@ groups = groups.concat(orphans.map(({ f, i }) => ({
   title: f.title, severity: f.severity, file: f.file, line: f.line, failure_scenario: f.failure_scenario,
   reqs: f.reqs || [], sources: [f.source], corroborated: false, absorbed: [i],
 })))
+// Recomputed here rather than trusted from the consolidator.
+for (const g of groups) g.corroborated = new Set(g.sources).size >= 2
 const candidates = groups.sort(byRank).map((g, n) => ({ ...g, key: `C${n + 1}` }))
 
 // ---- Verify
@@ -260,8 +317,7 @@ const findings = confirmed.sort(byRank).map((q, n) => ({ id: `Q${n + 1}`, ...q }
 
 return {
   integration: integrationSummary,
-  review_model: reviewModel,
-  used_skill: review.used_skill,
+  review: reviewSummary,
   findings,
   dropped,
   unverified: overflow.map(q => ({ key: q.key, title: q.title, severity: q.severity, file: q.file, sources: q.sources })),
