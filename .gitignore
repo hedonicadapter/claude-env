@@ -3,3 +3,4 @@ claude/self-update.log
 .claude/edit-groups/
 .DS_Store
 result
+__pycache__/

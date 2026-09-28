@@ -20,6 +20,11 @@ claude/
 ├── output-styles/terse.md
 ├── commands/commit-slices.md
 ├── skills/slice-commits/      hunk/line-level commit slicing
+├── skills/plan-features/      requirements -> conflict-aware feature plan
+├── skills/orchestrate/        /orchestrate: plan -> parallel worktrees -> QA -> review
+│   ├── workflows/             feature-fanout.js, qa-review.js
+│   └── scripts/orch.py        run store, plan validator, worktrees, citation map
+├── agents/orch-*.md           one role per file; model/effort presets in frontmatter
 └── scripts/
     ├── track-edits.py         PostToolUse: groups edits into vertical slices
     ├── notify.sh              desktop (macOS) + ntfy
@@ -225,6 +230,58 @@ Add declarative OpenCode skills under `opencode/skills/<name>/SKILL.md`. The
 NixOS service copies that folder to the Nix store and loads it through
 `skills.paths` on its next restart.
 
+## /orchestrate
+
+A requirements-to-merged-code pipeline. The main session plans and holds the
+two human gates; two workflows do the parallel work:
+
+1. `plan-features` numbers each requirement (`R1`…, quoted verbatim), splits
+   the work into features that own disjoint paths, and decides every future
+   merge conflict up front: wave-0 seams for shared code, rules for hot files
+   (`regenerate`, `append-only`, `preassigned`, `serialize`), waves, merge
+   order, and integration checks for requirements that span features.
+   `orch.py validate` rejects plans that break any of that.
+2. The user approves the plan.
+3. `feature-fanout.js`, per wave: a test author writes failing acceptance
+   tests, an implementer makes them pass without touching them (retried once
+   at higher effort when red), a cheap reviewer runs `/code-review low --fix`
+   and escalates what it should not fix, and a merger lands the wave on the
+   QA branch.
+4. `qa-review.js`: integration tests on QA, a max-effort review of QA against
+   base, deduplication with the escalated notes, and one adversarial verifier
+   per finding that also drafts the fix options.
+5. The main session walks the user through each finding, highest severity
+   first, applies the chosen fixes, and prints the citation map: every
+   requirement with its features, commits, files and finding decisions, built
+   from the `Req:` / `Feature:` / `Finding:` trailers every agent commit
+   carries.
+
+Model and effort per role are set in each `agents/orch-*.md` frontmatter (the
+table is in `skills/orchestrate/SKILL.md`). The session default is Opus at
+`xhigh`, which every subagent would otherwise inherit; the presets move the
+bulk of the tokens (implementation, cheap review, merges) to cheaper settings
+and reserve Fable at `max` for the one final review.
+
+Two choices that look wrong at a glance:
+
+- **Feature worktrees are made by `orch.py`, not by the Workflow tool's
+  `isolation: 'worktree'`.** Each feature passes through three agents in
+  sequence. Harness worktrees are per agent, so the branch would have to be
+  handed from one throwaway checkout to the next, and git refuses to check out
+  a branch another worktree still holds. Script-made worktrees persist across
+  stages and are removed by `orch.py cleanup`.
+- **Worktrees live inside the project, run state does not.** Worktrees go to
+  `<repo>/.claude/worktrees/orch/<run-id>/`: agents edit files there, and a
+  path outside the project would put every one of those edits outside the
+  permissions the session grants. `.claude/worktrees/` is where Claude Code
+  keeps its own worktrees; the extra `orch/<run-id>/` level is there because
+  Claude Code may clean up worktrees directly under `.claude/worktrees/` by
+  itself. `prepare-wave` adds the path to `.git/info/exclude` (local, never
+  committed). Plans, findings and decisions go to
+  `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/orchestrate/<repo-key>/<run-id>/`, for
+  the same reason as the edit-groups store: a state file inside the
+  repository shows up in diffs and gets reviewed as code.
+
 ## How it behaves in a cloud session
 
 Verified against a live session: `$HOME` is `/root`, `~/.claude` is the config
@@ -367,6 +424,17 @@ the `official` marketplace only) exist for the same reason.
 
 ## Unverified
 
+- `/orchestrate` has not run against a live model yet. `orch.py` is tested
+  against a scratch repository (validation, wave preparation, citations,
+  cleanup), and both workflow scripts are tested under a mock runtime with
+  stubbed agents (retry ladder, blocked-dependency skipping, stop on red QA,
+  Fable-to-Opus fallback, no finding lost in dedup). Still to confirm live:
+  - that `agentType` in a workflow `agent()` call picks up the agent file's
+    `model`/`effort` frontmatter — if not, every role silently runs on the
+    session's Opus `xhigh`;
+  - that the `code-review` skill runs inside a subagent. Both reviewer agents
+    fall back to reviewing the diff themselves and report `used_skill: false`
+    when it does not.
 - `code-simplifier@official` — confirm the plugin name with
   `/plugin marketplace add anthropics/claude-plugins-official` then `/plugin`.
 - `bin/rtk-linux-x86_64` is not committed yet, so `install.sh` falls back to
