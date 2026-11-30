@@ -25,10 +25,18 @@
         "source": "github",
         "repo": "anthropics/claude-plugins-official"
       }
+    },
+    "googlechrome": {
+      "source": {
+        "source": "github",
+        "repo": "GoogleChrome/modern-web-guidance",
+        "ref": "v1.0.2"
+      }
     }
   },
   "enabledPlugins": {
-    "code-simplifier@official": true
+    "code-simplifier@official": true,
+    "modern-web-guidance@googlechrome": true
   },
   "hooks": {
     "PreToolUse": [

@@ -305,8 +305,10 @@ seem to have landed.
   single-user-only setting.
 - **Plugin pinning is looser than nix.** `extraKnownMarketplaces` pins by `ref`,
   not `sha`, and a plugin can ship hooks, skills and MCP servers — arbitrary code
-  loaded at launch. Only `anthropics/claude-plugins-official` is configured for
-  that reason. For exact pinning, pre-install into a directory during setup and
+  loaded at launch. Only `anthropics/claude-plugins-official` and
+  `GoogleChrome/modern-web-guidance` are configured for that reason. The latter
+  is pinned to tag `v1.0.2` (`2b4aa13`) and ships skills only — no hooks, no MCP
+  servers; re-check that when bumping the tag. For exact pinning, pre-install into a directory during setup and
   point `CLAUDE_CODE_PLUGIN_SEED_DIR` at it — Claude Code then uses it read-only
   with no runtime clone.
 - **Cloud env vars are not secrets.** Anyone using the environment can read them.
@@ -363,12 +365,17 @@ produces the shas you will pin:
 
 With the pin in place, reviewing a checkout does tell you what runs next session,
 which is the whole point of the change. The other pinned things (`--rev` for rtk,
-the `official` marketplace only) exist for the same reason.
+the `official` and tag-pinned `googlechrome` marketplaces only) exist for the
+same reason.
 
 ## Unverified
 
 - `code-simplifier@official` — confirm the plugin name with
   `/plugin marketplace add anthropics/claude-plugins-official` then `/plugin`.
+- `modern-web-guidance@googlechrome` — Chrome team's
+  [Modern Web Guidance](https://developer.chrome.com/docs/modern-web-guidance)
+  skills. Name taken from upstream `.claude-plugin/marketplace.json` at
+  `v1.0.2`; confirm it loads with `/plugin`.
 - `bin/rtk-linux-x86_64` is not committed yet, so `install.sh` falls back to
   `cargo install --git ... --rev <sha> --locked`, which compiles from source
   against the 5-minute setup budget. Vendoring the binary makes this reliable —
