@@ -19,6 +19,7 @@ claude/
 ├── CLAUDE.md  RTK.md          global memory
 ├── output-styles/terse.md
 ├── commands/commit-slices.md
+├── commands/modernize.md      /modernize [path] [audit] — runs legacy-scan, verifies, fixes
 ├── skills/slice-commits/      hunk/line-level commit slicing
 └── scripts/
     ├── track-edits.py         PostToolUse: groups edits into vertical slices
@@ -375,7 +376,11 @@ same reason.
 - `modern-web-guidance@googlechrome` — Chrome team's
   [Modern Web Guidance](https://developer.chrome.com/docs/modern-web-guidance)
   skills. Name taken from upstream `.claude-plugin/marketplace.json` at
-  `v1.0.2`; confirm it loads with `/plugin`.
+  `v1.0.2`; confirm it loads with `/plugin`. Its skill calls
+  `npx modern-web-guidance@latest` at runtime (unpinned npm). `/modernize`
+  pins the CLI to `@1.0.2` and runs `legacy-scan` as a `!` preamble, so the
+  scan always happens before the model sees the prompt; asking in plain
+  language leaves the scan to the model's discretion and it often skips it.
 - `bin/rtk-linux-x86_64` is not committed yet, so `install.sh` falls back to
   `cargo install --git ... --rev <sha> --locked`, which compiles from source
   against the 5-minute setup budget. Vendoring the binary makes this reliable —
