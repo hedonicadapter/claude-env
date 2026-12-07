@@ -102,6 +102,9 @@ is never overwritten by a later install.
 
 ### Azure VM: Tailscale and OpenCode
 
+Everything else on that VM (todo, digest, update timers, what a rebuild can't get from git)
+is documented in [docs/llm-host.md](docs/llm-host.md).
+
 This repository also supplies a Nix deployment for the Ubuntu Azure VM. It is
 not a NixOS configuration: Ubuntu continues to own the privileged Tailscale
 package and daemon, while Nix produces the OpenCode binary, its declarative
