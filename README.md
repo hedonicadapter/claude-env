@@ -15,14 +15,15 @@ truth.
 
 ```
 claude/
-├── settings.json              model, effort, output style, permissions, plugins, hooks
+├── settings.json              model, effort, permissions, plugins, hooks
 ├── CLAUDE.md  RTK.md          global memory
-├── output-styles/terse.md
+├── READER.md                  write for a reader who only saw the chat
 ├── commands/commit-slices.md
 ├── commands/modernize.md      /modernize [path] [audit] — runs legacy-scan, verifies, fixes
 ├── skills/slice-commits/      hunk/line-level commit slicing
 └── scripts/
     ├── track-edits.py         PostToolUse: groups edits into vertical slices
+    ├── cold-reader.py         Stop: flags terms/referents the user never saw
     ├── notify.sh              desktop (macOS) + ntfy
     └── self-update.sh         cloud-only re-pull on session start
 ```

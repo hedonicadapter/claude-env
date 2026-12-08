@@ -1,2 +1,2 @@
 @RTK.md
-@TERSE.md
+@READER.md

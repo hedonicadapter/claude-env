@@ -1,7 +1,6 @@
 {
   "model": "opus[1m]",
   "effortLevel": "xhigh",
-  "outputStyle": "Terse",
   "permissions": {
     "allow": [
       "Bash(rtk ls *)",
@@ -62,16 +61,6 @@
         ]
       }
     ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/scripts/terse-reminder.py\""
-          }
-        ]
-      }
-    ],
     "SessionStart": [
       {
         "matcher": "startup",
@@ -102,6 +91,15 @@
             "type": "command",
             "command": "bash \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/scripts/notify.sh\" stop 'Your turn'",
             "async": true
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/scripts/cold-reader.py\"",
+            "timeout": 120
           }
         ]
       }

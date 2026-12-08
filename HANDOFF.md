@@ -43,7 +43,7 @@ until the user says otherwise. Do not edit it from here.
 | Path | Came from |
 |---|---|
 | `claude/settings.json` | `home-manager-modules/claude-code.nix`, darwin-only parts removed |
-| `claude/output-styles/terse.md` | same, verbatim |
+| `claude/READER.md`, `claude/scripts/cold-reader.py` | new; replaced the Terse output style, `TERSE.md` and `terse-reminder.py` |
 | `claude/commands/commit-slices.md` | `home-manager-modules/commit-slices.md`, nix-shell steps made platform-aware |
 | `claude/scripts/track-edits.py` | extracted verbatim from the `writePython3Bin` string in `claude-code.nix` |
 | `claude/scripts/notify.sh` | rewritten from the `writeShellApplication` notifier |
