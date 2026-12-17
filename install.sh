@@ -320,6 +320,66 @@ if command -v nix >/dev/null 2>&1 && ! nix --version >/dev/null 2>&1; then
   echo "claude-env: WARNING: $(command -v nix) does not answer 'nix --version'" >&2
 fi
 
+# Scrapling: the library and CLI behind skills/scrapling-official. The skill is
+# vendored verbatim from D4Vinci/Scrapling at the commit whose version matches
+# SCRAPLING_VERSION below — bump both together. Its own Setup section tells the
+# agent to make a venv and pip-install; doing that here means a session can
+# scrape on its first command instead of spending a turn on setup.
+#
+# Own venv, not the system python: scrapling[all] pulls playwright, patchright
+# and curl_cffi, which must not collide with a project's own pins.
+# CLAUDE_ENV_SKIP_SCRAPLING=1 opts out (e.g. a laptop that doesn't want a
+# browser downloaded behind its back).
+SCRAPLING_VERSION="0.5.4"
+SCRAPLING_VENV="$HOME/.local/share/claude-env/scrapling-venv"
+SCRAPLING_MARKER="$SCRAPLING_VENV/.claude-env-ready-$SCRAPLING_VERSION"
+
+if [ "${CLAUDE_ENV_SKIP_SCRAPLING:-}" != "1" ] && [ ! -f "$SCRAPLING_MARKER" ]; then
+  if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+    echo "claude-env: scrapling needs python3 >= 3.10, skipping" >&2
+  else
+    # Verified live in a cloud session: `scrapling install` puts its
+    # patchright Chromium under $PLAYWRIGHT_BROWSERS_PATH, which the session
+    # sets to /opt/pw-browsers. The setup script may run without that var, and
+    # a browser landing in ~/.cache instead would not be found at runtime.
+    if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ] && [ -d /opt/pw-browsers ]; then
+      export PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
+    fi
+    # timeout: both steps took ~15-20 s each when measured; the cap stops a
+    # hung download from eating the ~5 min setup budget.
+    if mkdir -p "$(dirname "$SCRAPLING_VENV")" \
+       && { [ -x "$SCRAPLING_VENV/bin/python" ] || python3 -m venv "$SCRAPLING_VENV" >/dev/null 2>&1; } \
+       && timeout 180 "$SCRAPLING_VENV/bin/pip" install -q --disable-pip-version-check \
+            "scrapling[all]==$SCRAPLING_VERSION" >/dev/null 2>&1 \
+       && timeout 240 "$SCRAPLING_VENV/bin/scrapling" install --force >/dev/null 2>&1; then
+      touch "$SCRAPLING_MARKER"
+      echo "claude-env: installed scrapling $SCRAPLING_VERSION into $SCRAPLING_VENV" >&2
+    else
+      echo "claude-env: scrapling install failed, skipping (the skill can still set it up itself)" >&2
+    fi
+  fi
+fi
+
+if [ -x "$SCRAPLING_VENV/bin/scrapling" ]; then
+  scrbin="$(writable_bindir)"
+  if [ -n "$scrbin" ]; then
+    ln -sf "$SCRAPLING_VENV/bin/scrapling" "$scrbin/scrapling" 2>/dev/null
+    # For Python scripts that import scrapling: the skill's examples assume
+    # an interpreter that has it, and system python3 does not. A wrapper, not
+    # a symlink: verified live that a symlink to the venv's python resolves
+    # through to /usr/bin/python3, misses pyvenv.cfg, and can't import scrapling.
+    # Written to a temp name and renamed, like the config files above.
+    if printf '#!/bin/sh\nexec "%s/bin/python" "$@"\n' "$SCRAPLING_VENV" > "$scrbin/.scrapling-python.$$" 2>/dev/null \
+       && chmod 755 "$scrbin/.scrapling-python.$$" \
+       && mv -f "$scrbin/.scrapling-python.$$" "$scrbin/scrapling-python"; then
+      :
+    else
+      rm -f "$scrbin/.scrapling-python.$$" 2>/dev/null
+      echo "claude-env: could not write $scrbin/scrapling-python" >&2
+    fi
+  fi
+fi
+
 if [ "$failed" -gt 0 ]; then
   echo "claude-env: PARTIAL install of $SOURCE -> $DEST ($installed written, $skipped unchanged, $failed failed)" >&2
 else

@@ -21,6 +21,7 @@ claude/
 ├── commands/commit-slices.md
 ├── commands/modernize.md      /modernize [path] [audit] — runs legacy-scan, verifies, fixes
 ├── skills/slice-commits/      hunk/line-level commit slicing
+├── skills/scrapling-official/ Scrapling's official skill, vendored (see below)
 └── scripts/
     ├── track-edits.py         PostToolUse: groups edits into vertical slices
     ├── cold-reader.py         Stop: flags terms/referents the user never saw
@@ -226,6 +227,33 @@ bypass that policy with another file-reading program.
 Add declarative OpenCode skills under `opencode/skills/<name>/SKILL.md`. The
 NixOS service copies that folder to the Nix store and loads it through
 `skills.paths` on its next restart.
+
+## Scrapling
+
+`claude/skills/scrapling-official/` is the official agent skill from
+[D4Vinci/Scrapling](https://github.com/D4Vinci/Scrapling), copied verbatim from
+`agent-skill/Scrapling-Skill/` at commit `47eb841` (library version 0.5.4). It
+was picked over the community `Cedriccmh/claude-code-skill-scrapling` because it
+is maintained by the library author and its version tracks the library.
+
+`install.sh` also installs the library so the skill works on the first command:
+
+- `scrapling[all]==0.5.4` into its own venv at
+  `~/.local/share/claude-env/scrapling-venv`, plus `scrapling install --force`
+  for the patchright Chromium (about 35 s on a fresh environment).
+- `scrapling` (the CLI) and `scrapling-python` (a wrapper that runs the venv's
+  python) in the same bin dir as `rtk`.
+- Skipped on later runs via a `.claude-env-ready-<version>` marker in the venv;
+  set `CLAUDE_ENV_SKIP_SCRAPLING=1` to skip it entirely.
+
+To upgrade: copy `agent-skill/Scrapling-Skill/` from the upstream commit that
+matches the new release over `claude/skills/scrapling-official/`, and bump
+`SCRAPLING_VERSION` in `install.sh` to the same version. The new marker name
+makes the next run reinstall.
+
+Not set up: Scrapling's MCP server (`scrapling mcp`). The skill drives the same
+fetchers through the CLI and Python, so the MCP server would add nothing the
+skill can't already do.
 
 ## How it behaves in a cloud session
 
